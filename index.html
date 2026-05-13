@@ -1,0 +1,799 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="FinançasPRO" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="theme-color" content="#1e293b" />
+  <title>FinançasPRO</title>
+  <link id="pwa-manifest" rel="manifest" />
+  <script crossorigin src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+  <script crossorigin src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.5/babel.min.js"></script>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { background: #f1f5f9; font-family: 'DM Sans', 'Segoe UI', system-ui, sans-serif; -webkit-tap-highlight-color: transparent; }
+    @import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;600;700;800&display=swap');
+    @keyframes slideIn { from{transform:translateX(40px);opacity:0} to{transform:none;opacity:1} }
+    @keyframes bounce  { 0%,100%{transform:translateY(0)} 50%{transform:translateY(-9px)} }
+    input:focus, select:focus { border-color: #6366f1 !important; box-shadow: 0 0 0 3px rgba(99,102,241,0.15); outline: none; }
+    button:active { opacity: 0.85; }
+    ::-webkit-scrollbar { width: 5px; }
+    ::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 3px; }
+  </style>
+</head>
+<body>
+<div id="root"></div>
+
+<script type="text/babel">
+  const { useState, useEffect, useRef } = React;
+
+  // ─── Constants ───────────────────────────────────────────────────────────────
+  const CATEGORIES = [
+    { id: "alimentacao",   label: "Alimentação",   color: "#f97316", emoji: "🍽️" },
+    { id: "transporte",    label: "Transporte",    color: "#3b82f6", emoji: "🚗" },
+    { id: "abastecimento", label: "Abastecimento", color: "#10b981", emoji: "⛽" },
+    { id: "saude",         label: "Saúde",         color: "#22c55e", emoji: "💊" },
+    { id: "lazer",         label: "Lazer",         color: "#a855f7", emoji: "🎉" },
+    { id: "moradia",       label: "Moradia",       color: "#ec4899", emoji: "🏠" },
+    { id: "educacao",      label: "Educação",      color: "#06b6d4", emoji: "📚" },
+    { id: "roupas",        label: "Roupas",        color: "#eab308", emoji: "👕" },
+    { id: "outros",        label: "Outros",        color: "#6b7280", emoji: "📦" },
+  ];
+  const STORAGE_KEY   = "financaspro-expenses";
+  const API_KEY_STORE = "financaspro-apikey";
+  const SETUP_DONE    = "financaspro-setup";
+
+  // ─── Helpers ─────────────────────────────────────────────────────────────────
+  const fmt     = v  => new Intl.NumberFormat("pt-BR", { style:"currency", currency:"BRL" }).format(v);
+  const fmtDate = iso => { const [y,m,d] = iso.split("-"); return `${d}/${m}/${y}`; };
+  const today   = ()  => new Date().toISOString().slice(0,10);
+  const getCat  = id  => CATEGORIES.find(c => c.id === id) || CATEGORIES[7];
+
+  // ─── localStorage helpers ───────────────────────────────────────────────────
+  const loadExpenses = () => { try { return JSON.parse(localStorage.getItem(STORAGE_KEY)||"[]"); } catch { return []; } };
+  const saveExpenses = list => { try { localStorage.setItem(STORAGE_KEY, JSON.stringify(list)); } catch {} };
+  const loadApiKey   = ()   => localStorage.getItem(API_KEY_STORE) || "";
+  const saveApiKey   = key  => localStorage.setItem(API_KEY_STORE, key);
+
+  // ─── Anthropic API call — extract from photo ─────────────────────────────────
+  async function extractFromImage(base64, mediaType, apiKey) {
+    const prompt = `You are analyzing a receipt, invoice, or expense document photo.
+Extract ALL expense items. For each return a JSON array where each element has:
+  - description: string (in Portuguese if possible)
+  - amount: number (BRL, no currency symbol)
+  - date: string YYYY-MM-DD (if not found use today: ${today()})
+  - category: one of: alimentacao, transporte, saude, lazer, moradia, educacao, roupas, outros
+If single total (restaurant bill), return one item with total. Multiple items = return each separately.
+Respond ONLY with valid JSON array, no markdown.`;
+    const res = await fetch("https://api.anthropic.com/v1/messages", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-api-key": apiKey,
+        "anthropic-version": "2023-06-01",
+        "anthropic-dangerous-direct-browser-access": "true",
+      },
+      body: JSON.stringify({
+        model: "claude-sonnet-4-20250514",
+        max_tokens: 1000,
+        messages: [{ role:"user", content:[
+          { type:"image", source:{ type:"base64", media_type:mediaType, data:base64 } },
+          { type:"text",  text: prompt },
+        ]}],
+      }),
+    });
+    const data = await res.json();
+    if (data.error) throw new Error(data.error.message || "Erro na API");
+    const text  = data.content?.find(b => b.type==="text")?.text || "[]";
+    const clean = text.replace(/```json|```/g,"").trim();
+    return JSON.parse(clean);
+  }
+
+  // ─── Anthropic API call — generate PDF HTML ──────────────────────────────────
+  async function generatePDFReport(expenses, from, to, apiKey) {
+    const filtered = expenses.filter(e => e.date >= from && e.date <= to);
+    if (!filtered.length) return null;
+    const total  = filtered.reduce((s,e) => s + e.amount, 0);
+    const byCat  = CATEGORIES.map(c => ({
+      label:c.label, emoji:c.emoji,
+      total: filtered.filter(e => e.category===c.id).reduce((s,e)=>s+e.amount,0),
+    })).filter(c => c.total > 0);
+    const rows = filtered.sort((a,b)=>a.date.localeCompare(b.date)).map(e => {
+      const cat = getCat(e.category);
+      return `<tr><td>${fmtDate(e.date)}</td><td>${cat.emoji} ${cat.label}</td><td>${e.description}</td><td style="text-align:right;font-weight:600;">${fmt(e.amount)}</td></tr>`;
+    }).join("");
+    const catRows = byCat.sort((a,b)=>b.total-a.total).map(c =>
+      `<tr><td>${c.emoji} ${c.label}</td><td style="text-align:right;font-weight:600;">${fmt(c.total)}</td><td style="text-align:right;color:#6b7280;">${((c.total/total)*100).toFixed(1)}%</td></tr>`
+    ).join("");
+    const prompt = `Generate a complete self-contained HTML page: professional financial expense report in Brazilian Portuguese. ONLY inline styles. A4 layout, print-ready.
+Data: Período ${fmtDate(from)} a ${fmtDate(to)} · Total ${fmt(total)} · ${filtered.length} transações
+Category rows: ${catRows}
+Transaction rows: ${rows}
+Requirements: dark navy header #1e293b, white bg, system fonts, tables "Resumo por Categoria" and "Transações Detalhadas", prominent total, footer with date.
+Respond ONLY with complete HTML starting <!DOCTYPE html>`;
+    const res = await fetch("https://api.anthropic.com/v1/messages", {
+      method:"POST",
+      headers:{
+        "Content-Type":"application/json",
+        "x-api-key": apiKey,
+        "anthropic-version":"2023-06-01",
+        "anthropic-dangerous-direct-browser-access":"true",
+      },
+      body: JSON.stringify({ model:"claude-sonnet-4-20250514", max_tokens:4000, messages:[{role:"user",content:prompt}] }),
+    });
+    const data = await res.json();
+    if (data.error) throw new Error(data.error.message || "Erro na API");
+    const html = data.content?.find(b => b.type==="text")?.text || "";
+    const blob = new Blob([html], {type:"text/html"});
+    const url  = URL.createObjectURL(blob);
+    const win  = window.open(url, "_blank");
+    if (win) win.onload = () => setTimeout(() => win.print(), 500);
+    else window.location.href = url;
+    return true;
+  }
+
+  // ─── Toast ───────────────────────────────────────────────────────────────────
+  function Toast({ msg, onClose }) {
+    useEffect(() => { const t = setTimeout(onClose, 4000); return () => clearTimeout(t); }, [onClose]);
+    return (
+      <div style={{
+        position:"fixed", bottom:24, left:16, right:16, zIndex:2000,
+        background:"#1e293b", color:"#fff", padding:"13px 18px", borderRadius:14,
+        fontSize:14, boxShadow:"0 8px 32px rgba(0,0,0,0.35)",
+        animation:"slideIn 0.3s ease", lineHeight:1.4, textAlign:"center",
+        maxWidth:420, margin:"0 auto",
+      }}>{msg}</div>
+    );
+  }
+
+  function Stat({ label, value, accent }) {
+    return (
+      <div style={{ background:"#fff", borderRadius:14, padding:"16px 18px", boxShadow:"0 2px 12px rgba(0,0,0,0.06)", flex:1, minWidth:110, borderTop:`3px solid ${accent}` }}>
+        <div style={{ fontSize:10, color:"#94a3b8", fontWeight:700, letterSpacing:1, textTransform:"uppercase", marginBottom:5 }}>{label}</div>
+        <div style={{ fontSize:18, fontWeight:800, color:"#1e293b", lineHeight:1.2 }}>{value}</div>
+      </div>
+    );
+  }
+
+  // ─── API Key Setup Screen ──────────────────────────────────────────────────────────────────────────────────────────────
+  function ApiKeySetup({ onSave }) {
+    const [key, setKey]         = useState("");
+    const [showKey, setShowKey] = useState(false);
+    return (
+      <div style={{ minHeight:"100vh", background:"#f1f5f9", display:"flex", alignItems:"center", justifyContent:"center", padding:"24px 20px" }}>
+        <div style={{ background:"#fff", borderRadius:24, padding:28, maxWidth:360, width:"100%", boxShadow:"0 8px 40px rgba(0,0,0,0.12)" }}>
+          <div style={{ textAlign:"center", marginBottom:24 }}>
+            <div style={{ fontSize:56, marginBottom:12 }}>💰</div>
+            <div style={{ fontSize:24, fontWeight:800, color:"#1e293b" }}>FinançasPRO</div>
+            <div style={{ fontSize:13, color:"#64748b", marginTop:8, lineHeight:1.6 }}>
+              Para usar a câmera inteligente e relatórios PDF, informe sua chave da API Anthropic.
+            </div>
+          </div>
+          <label style={{ fontSize:11, fontWeight:700, color:"#64748b", display:"block", marginBottom:6 }}>CHAVE API ANTHROPIC</label>
+          <div style={{ position:"relative", marginBottom:12 }}>
+            <input
+              type={showKey ? "text" : "password"}
+              placeholder="sk-ant-api03-..."
+              value={key}
+              onChange={e => setKey(e.target.value)}
+              style={{ width:"100%", padding:"11px 44px 11px 14px", borderRadius:10, border:"1.5px solid #e2e8f0", fontSize:14, background:"#f8fafc", outline:"none", boxSizing:"border-box" }}
+            />
+            <button onClick={() => setShowKey(!showKey)} style={{ position:"absolute", right:12, top:"50%", transform:"translateY(-50%)", background:"none", border:"none", cursor:"pointer", fontSize:18 }}>
+              {showKey ? "🙈" : "👁️"}
+            </button>
+          </div>
+          <div style={{ background:"#fef9c3", borderRadius:10, padding:"10px 14px", marginBottom:20, fontSize:12, color:"#92400e", lineHeight:1.6 }}>
+            🔒 A chave fica salva <strong>apenas no seu dispositivo</strong>. Obtenha em <strong>console.anthropic.com</strong>
+          </div>
+          <button
+            onClick={() => { if (key.trim()) { saveApiKey(key.trim()); onSave(key.trim()); } }}
+            disabled={!key.trim()}
+            style={{ width:"100%", padding:"14px", background:key.trim()?"#1e293b":"#cbd5e1", color:"#fff", border:"none", borderRadius:12, fontWeight:700, fontSize:16, cursor:key.trim()?"pointer":"default", marginBottom:10 }}
+          >
+            Começar →
+          </button>
+          <button onClick={() => onSave("")}
+            style={{ width:"100%", padding:"10px", background:"none", color:"#94a3b8", border:"none", fontSize:13, cursor:"pointer" }}>
+            Usar sem IA (só registro manual)
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  // ─── Settings Modal ──────────────────────────────────────────────────────────
+  function SettingsModal({ onClose, apiKey, onSaveKey }) {
+    const [key, setKey]         = useState(apiKey);
+    const [showKey, setShowKey] = useState(false);
+    const iS = { width:"100%", padding:"11px 44px 11px 14px", borderRadius:10, border:"1.5px solid #e2e8f0", fontSize:14, background:"#f8fafc", outline:"none", boxSizing:"border-box" };
+    return (
+      <div style={{ position:"fixed", inset:0, zIndex:500, background:"rgba(15,23,42,0.72)", display:"flex", alignItems:"flex-end", justifyContent:"center" }}
+        onClick={e => e.target===e.currentTarget && onClose()}>
+        <div style={{ background:"#fff", borderRadius:"20px 20px 0 0", width:"100%", maxWidth:540, padding:24, boxSizing:"border-box", paddingBottom:"calc(24px + env(safe-area-inset-bottom))" }}>
+          <div style={{ display:"flex", justifyContent:"space-between", alignItems:"center", marginBottom:20 }}>
+            <div style={{ fontSize:17, fontWeight:800, color:"#1e293b" }}>⚙️ Configurações</div>
+            <button onClick={onClose} style={{ background:"#f1f5f9", border:"none", borderRadius:8, width:34, height:34, cursor:"pointer", fontSize:20, color:"#64748b" }}>×</button>
+          </div>
+          <label style={{ fontSize:11, fontWeight:700, color:"#64748b", display:"block", marginBottom:6 }}>CHAVE API ANTHROPIC</label>
+          <div style={{ position:"relative", marginBottom:16 }}>
+            <input type={showKey?"text":"password"} placeholder="sk-ant-..." value={key} onChange={e=>setKey(e.target.value)} style={iS} />
+            <button onClick={()=>setShowKey(!showKey)} style={{ position:"absolute", right:12, top:"50%", transform:"translateY(-50%)", background:"none", border:"none", cursor:"pointer", fontSize:18 }}>
+              {showKey?"🙈":"👁️"}
+            </button>
+          </div>
+          <button onClick={() => { saveApiKey(key.trim()); onSaveKey(key.trim()); onClose(); }}
+            style={{ width:"100%", padding:"13px", background:"#1e293b", color:"#fff", border:"none", borderRadius:10, fontWeight:700, fontSize:15, cursor:"pointer" }}>
+            Salvar
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  // ─── Photo Modal ─────────────────────────────────────────────────────────────
+  function PhotoModal({ onClose, onExtracted, apiKey }) {
+    const [stage, setStage]       = useState("idle");
+    const [preview, setPreview]   = useState(null);
+    const [extracted, setExtracted] = useState([]);
+    const [selected, setSelected] = useState({});
+    const [errorMsg, setErrorMsg] = useState("");
+    const fileRef = useRef();
+
+    const handleFile = async file => {
+      if (!file || !file.type.startsWith("image/")) return;
+      if (!apiKey) { setErrorMsg("Configure sua chave API (botão ⚙️) para usar esta função."); setStage("error"); return; }
+      const reader = new FileReader();
+      reader.onload = async e => {
+        const dataUrl = e.target.result;
+        setPreview(dataUrl);
+        setStage("scanning");
+        try {
+          const items = await extractFromImage(dataUrl.split(",")[1], file.type, apiKey);
+          if (!items.length) throw new Error("Nenhum item encontrado na imagem.");
+          const sel = {};
+          items.forEach((_,i) => sel[i] = true);
+          setExtracted(items); setSelected(sel); setStage("review");
+        } catch(err) {
+          setErrorMsg(err.message || "Erro ao processar imagem."); setStage("error");
+        }
+      };
+      reader.readAsDataURL(file);
+    };
+
+    const confirmAdd = () => {
+      const toAdd = extracted.filter((_,i) => selected[i]).map((item,i) => ({
+        id: (Date.now()+i).toString(), ...item, fromPhoto:true,
+      }));
+      onExtracted(toAdd); onClose();
+    };
+    const iS = { width:"100%", padding:"9px 12px", borderRadius:9, border:"1.5px solid #e2e8f0", fontSize:13, background:"#f8fafc", outline:"none", boxSizing:"border-box" };
+
+    return (
+      <div style={{ position:"fixed", inset:0, zIndex:500, background:"rgba(15,23,42,0.72)", display:"flex", alignItems:"flex-end", justifyContent:"center" }}
+        onClick={e => e.target===e.currentTarget && onClose()}>
+        <div style={{ background:"#fff", borderRadius:"20px 20px 0 0", width:"100%", maxWidth:540, maxHeight:"93vh", overflowY:"auto", padding:24, boxSizing:"border-box", paddingBottom:"calc(24px + env(safe-area-inset-bottom))" }}>
+          <div style={{ display:"flex", justifyContent:"space-between", alignItems:"center", marginBottom:20 }}>
+            <div>
+              <div style={{ fontSize:17, fontWeight:800, color:"#1e293b" }}>📸 Capturar por Foto</div>
+              <div style={{ fontSize:12, color:"#94a3b8", marginTop:2 }}>Recibo, nota fiscal ou comprovante</div>
+            </div>
+            <button onClick={onClose} style={{ background:"#f1f5f9", border:"none", borderRadius:8, width:34, height:34, cursor:"pointer", fontSize:20, color:"#64748b" }}>×</button>
+          </div>
+
+          {stage === "idle" && (
+            <div>
+              <div onClick={() => fileRef.current.click()}
+                style={{ border:"2px dashed #c7d2fe", borderRadius:16, padding:"36px 20px", textAlign:"center", cursor:"pointer", background:"#f5f3ff" }}>
+                <div style={{ fontSize:52, marginBottom:12 }}>🧾</div>
+                <div style={{ fontWeight:700, color:"#1e293b", marginBottom:6 }}>Toque para selecionar ou fotografar</div>
+                <div style={{ fontSize:13, color:"#7c3aed", marginBottom:16 }}>Recibos · Notas fiscais · Comprovantes</div>
+                <div style={{ display:"inline-block", background:"#6366f1", color:"#fff", padding:"10px 24px", borderRadius:10, fontWeight:700, fontSize:14 }}>Escolher imagem</div>
+              </div>
+              <input ref={fileRef} type="file" accept="image/*" capture="environment" style={{ display:"none" }} onChange={e => handleFile(e.target.files[0])} />
+              <div style={{ marginTop:12, textAlign:"center", fontSize:12, color:"#94a3b8" }}>📷 No iPhone, você pode tirar foto diretamente da câmera</div>
+            </div>
+          )}
+
+          {stage === "scanning" && (
+            <div style={{ textAlign:"center", padding:"16px 0" }}>
+              {preview && <img src={preview} alt="" style={{ maxWidth:"100%", maxHeight:200, borderRadius:12, objectFit:"contain", marginBottom:20 }} />}
+              <div style={{ fontSize:40, marginBottom:12 }}>🔍</div>
+              <div style={{ fontWeight:800, color:"#1e293b", fontSize:16 }}>Analisando com IA…</div>
+              <div style={{ fontSize:13, color:"#94a3b8", marginTop:6, marginBottom:20 }}>Identificando valores, datas e categorias</div>
+              <div style={{ display:"flex", justifyContent:"center", gap:6 }}>
+                {[0,1,2].map(i => <div key={i} style={{ width:9, height:9, borderRadius:"50%", background:"#6366f1", animation:`bounce 1s ${i*0.2}s infinite` }} />)}
+              </div>
+            </div>
+          )}
+
+          {stage === "error" && (
+            <div style={{ textAlign:"center", padding:"24px 0" }}>
+              <div style={{ fontSize:48, marginBottom:12 }}>😕</div>
+              <div style={{ fontWeight:700, color:"#ef4444", marginBottom:8 }}>Não foi possível extrair dados</div>
+              <div style={{ fontSize:13, color:"#64748b", marginBottom:20 }}>{errorMsg}</div>
+              <button onClick={() => { setStage("idle"); setPreview(null); }}
+                style={{ background:"#6366f1", color:"#fff", border:"none", borderRadius:9, padding:"10px 24px", fontWeight:700, cursor:"pointer", fontSize:14 }}>
+                Tentar novamente
+              </button>
+            </div>
+          )}
+
+          {stage === "review" && (
+            <div>
+              {preview && <img src={preview} alt="" style={{ maxWidth:"100%", maxHeight:130, borderRadius:10, objectFit:"contain", marginBottom:16, display:"block" }} />}
+              <div style={{ background:"#f0fdf4", borderRadius:10, padding:"10px 14px", marginBottom:16, border:"1px solid #bbf7d0", display:"flex", alignItems:"center", gap:8 }}>
+                <span style={{ fontSize:20 }}>✅</span>
+                <div>
+                  <div style={{ fontWeight:700, color:"#15803d", fontSize:14 }}>{extracted.length} item(ns) identificado(s)</div>
+                  <div style={{ fontSize:12, color:"#16a34a" }}>Revise e edite antes de confirmar</div>
+                </div>
+              </div>
+              {extracted.map((item,i) => {
+                const cat = getCat(item.category);
+                return (
+                  <div key={i} style={{ background:selected[i]?"#f0f9ff":"#f8fafc", border:`1.5px solid ${selected[i]?"#6366f1":"#e2e8f0"}`, borderRadius:12, padding:14, marginBottom:12 }}>
+                    <div style={{ display:"flex", alignItems:"center", justifyContent:"space-between", marginBottom:10 }}>
+                      <div style={{ display:"flex", alignItems:"center", gap:8 }}>
+                        <input type="checkbox" checked={!!selected[i]} onChange={e => setSelected({...selected,[i]:e.target.checked})} style={{ width:18, height:18, accentColor:"#6366f1" }} />
+                        <span style={{ fontSize:20 }}>{cat.emoji}</span>
+                        <span style={{ fontSize:12, fontWeight:700, color:cat.color }}>{cat.label}</span>
+                      </div>
+                      <span style={{ fontSize:16, fontWeight:800, color:"#1e293b" }}>{fmt(item.amount)}</span>
+                    </div>
+                    <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr", gap:8, marginBottom:8 }}>
+                      <div>
+                        <div style={{ fontSize:10, fontWeight:700, color:"#94a3b8", marginBottom:3 }}>DESCRIÇÃO</div>
+                        <input value={item.description} onChange={e => { const c=[...extracted]; c[i]={...c[i],description:e.target.value}; setExtracted(c); }} style={iS} />
+                      </div>
+                      <div>
+                        <div style={{ fontSize:10, fontWeight:700, color:"#94a3b8", marginBottom:3 }}>DATA</div>
+                        <input type="date" value={item.date} onChange={e => { const c=[...extracted]; c[i]={...c[i],date:e.target.value}; setExtracted(c); }} style={iS} />
+                      </div>
+                    </div>
+                    <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr", gap:8 }}>
+                      <div>
+                        <div style={{ fontSize:10, fontWeight:700, color:"#94a3b8", marginBottom:3 }}>VALOR (R$)</div>
+                        <input type="number" value={item.amount} onChange={e => { const c=[...extracted]; c[i]={...c[i],amount:parseFloat(e.target.value)||0}; setExtracted(c); }} style={iS} min="0" step="0.01" />
+                      </div>
+                      <div>
+                        <div style={{ fontSize:10, fontWeight:700, color:"#94a3b8", marginBottom:3 }}>CATEGORIA</div>
+                        <select value={item.category} onChange={e => { const c=[...extracted]; c[i]={...c[i],category:e.target.value}; setExtracted(c); }} style={iS}>
+                          {CATEGORIES.map(c => <option key={c.id} value={c.id}>{c.emoji} {c.label}</option>)}
+                        </select>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+              <div style={{ display:"flex", gap:10, marginTop:4, paddingBottom:8 }}>
+                <button onClick={() => { setStage("idle"); setPreview(null); }}
+                  style={{ flex:1, padding:"11px", border:"1.5px solid #e2e8f0", borderRadius:10, background:"#fff", fontWeight:700, fontSize:14, cursor:"pointer", color:"#475569" }}>
+                  Nova foto
+                </button>
+                <button onClick={confirmAdd} disabled={!Object.values(selected).some(Boolean)}
+                  style={{ flex:2, padding:"11px", border:"none", borderRadius:10, background:Object.values(selected).some(Boolean)?"#22c55e":"#cbd5e1", color:"#fff", fontWeight:700, fontSize:14, cursor:Object.values(selected).some(Boolean)?"pointer":"default" }}>
+                  ✓ Adicionar {Object.values(selected).filter(Boolean).length} item(s)
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  // ─── Main App ────────────────────────────────────────────────────────────────
+  function ExpenseTracker() {
+    const [expenses, setExpenses]         = useState(() => loadExpenses());
+    const [apiKey, setApiKey]             = useState(() => loadApiKey());
+    const [setupDone, setSetupDone]       = useState(() => localStorage.getItem(SETUP_DONE) === "1");
+    const [tab, setTab]                   = useState("add");
+    const [toast, setToast]               = useState(null);
+    const [showPhoto, setShowPhoto]       = useState(false);
+    const [showSettings, setShowSettings] = useState(false);
+    const [form, setForm]   = useState({ date:today(), category:"alimentacao", description:"", amount:"", km:"", litros:"", precoPorL:"" });
+    const [formError, setFormError]       = useState("");
+    const [filterCat, setFilterCat]       = useState("all");
+    const [filterMonth, setFilterMonth]   = useState(today().slice(0,7));
+    const [repFrom, setRepFrom]           = useState(today().slice(0,8)+"01");
+    const [repTo, setRepTo]               = useState(today());
+    const [generating, setGenerating]     = useState(false);
+
+    useEffect(() => { saveExpenses(expenses); }, [expenses]);
+
+    const notify = msg => setToast(msg);
+
+    const handleSetupSave = key => {
+      setApiKey(key); localStorage.setItem(SETUP_DONE,"1"); setSetupDone(true);
+    };
+
+    if (!setupDone) return <ApiKeySetup onSave={handleSetupSave} />;
+
+    const addExpense = () => {
+      if (form.category === "abastecimento") {
+        const km     = parseFloat(String(form.km).replace(",","."));
+        const litros = parseFloat(String(form.litros).replace(",","."));
+        const preco  = parseFloat(String(form.precoPorL).replace(",","."));
+        if (!km     || isNaN(km)     || km     <= 0) { setFormError("Informe o KM atual.");       return; }
+        if (!litros || isNaN(litros) || litros <= 0) { setFormError("Informe os litros.");        return; }
+        if (!preco  || isNaN(preco)  || preco  <= 0) { setFormError("Informe o preço por litro.");return; }
+        const amt = parseFloat((litros * preco).toFixed(2));
+        const anterior = [...expenses]
+          .filter(e => e.category === "abastecimento" && e.km && parseFloat(e.km) < km)
+          .sort((a,b) => parseFloat(b.km) - parseFloat(a.km))[0];
+        const consumo = anterior
+          ? parseFloat(((km - parseFloat(anterior.km)) / litros).toFixed(2))
+          : null;
+        const desc = `⛽ ${litros}L · R$${preco.toFixed(2)}/L · ${km.toLocaleString("pt-BR")}km`;
+        setFormError("");
+        setExpenses(p => [{ id:Date.now().toString(), date:form.date, category:"abastecimento", description:desc, amount:amt, km, litros, precoPorL:preco, consumo }, ...p]);
+        setForm({ date:today(), category:"abastecimento", description:"", amount:"", km:"", litros:"", precoPorL:"" });
+        notify(consumo ? `⛽ Abastecimento salvo! Consumo: ${consumo} km/L` : "⛽ Abastecimento salvo!");
+        return;
+      }
+      if (!form.description.trim()) { setFormError("Informe uma descrição."); return; }
+      const amt = parseFloat(String(form.amount).replace(",","."));
+      if (!form.amount || isNaN(amt) || amt <= 0) { setFormError("Valor inválido."); return; }
+      setFormError("");
+      setExpenses(p => [{ id:Date.now().toString(), ...form, amount:amt }, ...p]);
+      setForm({ date:today(), category:form.category, description:"", amount:"", km:"", litros:"", precoPorL:"" });
+      notify("✅ Despesa adicionada!");
+    };
+
+    const handlePhotoExtracted = items => {
+      setExpenses(p => [...items, ...p]);
+      notify(`📸 ${items.length} despesa(s) importada(s) da foto!`);
+      setTab("list");
+    };
+
+    const deleteExpense = id => { setExpenses(p => p.filter(e => e.id !== id)); notify("🗑️ Removida."); };
+
+    const listFiltered = expenses.filter(e => e.date.startsWith(filterMonth) && (filterCat==="all" || e.category===filterCat));
+    const listTotal    = listFiltered.reduce((s,e) => s+e.amount, 0);
+    const thisMonth    = today().slice(0,7);
+    const monthExp     = expenses.filter(e => e.date.startsWith(thisMonth));
+    const monthTotal   = monthExp.reduce((s,e) => s+e.amount, 0);
+    const topCat       = CATEGORIES.map(c => ({...c, total:monthExp.filter(e=>e.category===c.id).reduce((s,e)=>s+e.amount,0)})).sort((a,b)=>b.total-a.total)[0];
+
+    const handleReport = async () => {
+      if (!apiKey) { notify("⚠️ Configure sua chave API em ⚙️."); return; }
+      if (repFrom > repTo) { notify("⚠️ Data inicial maior que final."); return; }
+      if (!expenses.filter(e => e.date>=repFrom && e.date<=repTo).length) { notify("⚠️ Nenhuma despesa no período."); return; }
+      setGenerating(true); notify("⏳ Gerando relatório…");
+      try { await generatePDFReport(expenses, repFrom, repTo, apiKey); notify("📄 Relatório aberto! Use Compartilhar → Imprimir para salvar como PDF."); }
+      catch(err) { notify("❌ " + (err.message || "Erro ao gerar relatório.")); }
+      setGenerating(false);
+    };
+
+    const iS       = { width:"100%", padding:"10px 14px", borderRadius:10, border:"1.5px solid #e2e8f0", fontSize:15, background:"#f8fafc", outline:"none", boxSizing:"border-box" };
+    const tabBtn   = name => ({ flex:1, padding:"10px 0", border:"none", cursor:"pointer", fontSize:13, fontWeight:700, borderRadius:10, background:tab===name?"#1e293b":"transparent", color:tab===name?"#fff":"#64748b", transition:"all 0.2s" });
+    const btnPrimary = { background:"#1e293b", color:"#fff", border:"none", borderRadius:10, padding:"12px 24px", fontSize:15, fontWeight:700, cursor:"pointer", width:"100%", marginTop:8 };
+
+    return (
+      <div style={{ minHeight:"100vh", background:"#f1f5f9" }}>
+        {/\* Header \*/}
+        <div style={{ background:"#1e293b", paddingTop:"env(safe-area-inset-top)", color:"#fff" }}>
+          <div style={{ maxWidth:540, margin:"0 auto", padding:"16px 16px 0" }}>
+            <div style={{ display:"flex", alignItems:"center", justifyContent:"space-between", marginBottom:4 }}>
+              <div style={{ display:"flex", alignItems:"center", gap:10 }}>
+                <span style={{ fontSize:26 }}>💰</span>
+                <div>
+                  <div style={{ fontSize:19, fontWeight:800, letterSpacing:-0.5 }}>FinançasPRO</div>
+                  <div style={{ fontSize:11, color:"#94a3b8" }}>Controle de despesas pessoais</div>
+                </div>
+              </div>
+              <div style={{ display:"flex", gap:8 }}>
+                <button onClick={() => setShowPhoto(true)} style={{
+                  background:"linear-gradient(135deg,#6366f1,#8b5cf6)", color:"#fff", border:"none",
+                  borderRadius:12, padding:"8px 14px", fontWeight:700, fontSize:13, cursor:"pointer",
+                  boxShadow:"0 4px 14px rgba(99,102,241,0.45)",
+                }}>📸 Foto</button>
+                <button onClick={() => setShowSettings(true)} style={{
+                  background:"rgba(255,255,255,0.12)", color:"#fff", border:"none",
+                  borderRadius:12, padding:"8px 12px", fontSize:16, cursor:"pointer",
+                }}>⚙️</button>
+              </div>
+            </div>
+            <div style={{ display:"flex", gap:8, marginTop:14, marginBottom:14, overflowX:"auto", paddingBottom:4 }}>
+              <Stat label="Este mês"   value={fmt(monthTotal)} accent="#6366f1" />
+              <Stat label="Transações" value={monthExp.length} accent="#22c55e" />
+              <Stat label="Top categ." value={topCat?.total>0?`${topCat.emoji} ${topCat.label}`:"—"} accent="#f97316" />
+            </div>
+            <div style={{ display:"flex", gap:4, background:"#334155", borderRadius:12, padding:4 }}>
+              <button style={tabBtn("add")}    onClick={() => setTab("add")}>✚ Adicionar</button>
+              <button style={tabBtn("list")}   onClick={() => setTab("list")}>📋 Despesas</button>
+              <button style={tabBtn("report")} onClick={() => setTab("report")}>📄 Relatório</button>
+            </div>
+          </div>
+        </div>
+
+        <div style={{ maxWidth:540, margin:"0 auto", padding:"20px 16px", paddingBottom:"calc(20px + env(safe-area-inset-bottom))" }}>
+
+          {/\* ADD TAB \*/}
+          {tab === "add" && (
+            <div>
+              <div onClick={() => setShowPhoto(true)} style={{
+                background:"linear-gradient(135deg,#6366f1,#8b5cf6)", borderRadius:16,
+                padding:"18px 20px", marginBottom:16, cursor:"pointer",
+                display:"flex", alignItems:"center", justifyContent:"space-between",
+                boxShadow:"0 6px 20px rgba(99,102,241,0.35)",
+              }}>
+                <div>
+                  <div style={{ color:"#fff", fontWeight:800, fontSize:15 }}>📸 Importar da câmera</div>
+                  <div style={{ color:"rgba(255,255,255,0.75)", fontSize:12, marginTop:3 }}>Tire foto de recibo — IA extrai automaticamente</div>
+                </div>
+                <div style={{ fontSize:40 }}>🧾</div>
+              </div>
+              <div style={{ background:"#fff", borderRadius:16, padding:24, boxShadow:"0 2px 16px rgba(0,0,0,0.07)" }}>
+                <div style={{ fontSize:14, fontWeight:800, color:"#1e293b", marginBottom:16 }}>Adicionar manualmente</div>
+                <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr", gap:12, marginBottom:12 }}>
+                  <div>
+                    <label style={{ fontSize:11, fontWeight:700, color:"#64748b", display:"block", marginBottom:5 }}>DATA</label>
+                    <input type="date" value={form.date} onChange={e => setForm({...form,date:e.target.value})} style={iS} />
+                  </div>
+                  <div>
+                    <label style={{ fontSize:11, fontWeight:700, color:"#64748b", display:"block", marginBottom:5 }}>CATEGORIA</label>
+                    <select value={form.category} onChange={e => setForm({...form,category:e.target.value})} style={iS}>
+                      {CATEGORIES.map(c => <option key={c.id} value={c.id}>{c.emoji} {c.label}</option>)}
+                    </select>
+                  </div>
+                </div>
+                {form.category === "abastecimento" ? (
+                  <div>
+                    <div style={{ background:"#f0fdf4", border:"1px solid #bbf7d0", borderRadius:12, padding:"12px 14px", marginBottom:14 }}>
+                      <div style={{ fontWeight:700, color:"#15803d", fontSize:13, marginBottom:2 }}>⛽ Abastecimento</div>
+                      <div style={{ fontSize:12, color:"#16a34a" }}>O valor total é calculado automaticamente</div>
+                    </div>
+                    <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr", gap:12, marginBottom:12 }}>
+                      <div>
+                        <label style={{ fontSize:11, fontWeight:700, color:"#64748b", display:"block", marginBottom:5 }}>KM ATUAL</label>
+                        <input type="number" placeholder="Ex: 45230" value={form.km} onChange={e => setForm({...form,km:e.target.value})} style={iS} min="0" />
+                      </div>
+                      <div>
+                        <label style={{ fontSize:11, fontWeight:700, color:"#64748b", display:"block", marginBottom:5 }}>LITROS</label>
+                        <input type="number" placeholder="Ex: 40.5" value={form.litros} onChange={e => setForm({...form,litros:e.target.value})} style={iS} min="0" step="0.01" />
+                      </div>
+                    </div>
+                    <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr", gap:12, marginBottom:14 }}>
+                      <div>
+                        <label style={{ fontSize:11, fontWeight:700, color:"#64748b", display:"block", marginBottom:5 }}>PREÇO / LITRO</label>
+                        <input type="number" placeholder="Ex: 5.89" value={form.precoPorL} onChange={e => setForm({...form,precoPorL:e.target.value})} style={iS} min="0" step="0.01" />
+                      </div>
+                      <div>
+                        <label style={{ fontSize:11, fontWeight:700, color:"#64748b", display:"block", marginBottom:5 }}>TOTAL (calculado)</label>
+                        <div style={{ padding:"10px 14px", borderRadius:10, border:"1.5px solid #e2e8f0", fontSize:15, background:"#f1f5f9", fontWeight:700, color:"#1e293b" }}>
+                          {form.litros && form.precoPorL ? fmt(parseFloat(form.litros||0)*parseFloat(form.precoPorL||0)) : <span style={{ color:"#94a3b8", fontWeight:400 }}>R$ —</span>}
+                        </div>
+                      </div>
+                    </div>
+                    {(() => {
+                      const km = parseFloat(form.km);
+                      if (!km || !form.litros) return null;
+                      const ant = [...expenses].filter(e => e.category==="abastecimento" && e.km && parseFloat(e.km)<km).sort((a,b)=>parseFloat(b.km)-parseFloat(a.km))[0];
+                      if (!ant) return null;
+                      const kmRodados = km - parseFloat(ant.km);
+                      const cons = (kmRodados / parseFloat(form.litros)).toFixed(2);
+                      return (
+                        <div style={{ background:"#eff6ff", border:"1px solid #bfdbfe", borderRadius:10, padding:"10px 14px", marginBottom:14 }}>
+                          <div style={{ fontSize:13, color:"#1d4ed8", fontWeight:700 }}>🔢 Consumo estimado: <span style={{ fontSize:16 }}>{cons} km/L</span></div>
+                          <div style={{ fontSize:12, color:"#3b82f6", marginTop:2 }}>{kmRodados.toLocaleString("pt-BR")} km desde o último abast. ({parseFloat(ant.km).toLocaleString("pt-BR")} km)</div>
+                        </div>
+                      );
+                    })()}
+                  </div>
+                ) : (
+                  <div>
+                    <div style={{ marginBottom:12 }}>
+                      <label style={{ fontSize:11, fontWeight:700, color:"#64748b", display:"block", marginBottom:5 }}>VALOR (R$)</label>
+                      <input type="number" placeholder="0,00" value={form.amount} onChange={e => setForm({...form,amount:e.target.value})} style={iS} min="0" step="0.01" />
+                    </div>
+                    <div style={{ marginBottom:14 }}>
+                      <label style={{ fontSize:11, fontWeight:700, color:"#64748b", display:"block", marginBottom:5 }}>DESCRIÇÃO</label>
+                      <input type="text" placeholder="Ex: Almoço no restaurante" value={form.description}
+                        onChange={e => setForm({...form,description:e.target.value})}
+                        onKeyDown={e => e.key==="Enter" && addExpense()} style={iS} />
+                    </div>
+                  </div>
+                )}
+                {formError && <div style={{ color:"#ef4444", fontSize:13, marginBottom:10 }}>{formError}</div>}
+                <button style={btnPrimary} onClick={addExpense}>
+                  {form.category === "abastecimento" ? "⛽ Registrar Abastecimento" : "Adicionar Despesa"}
+                </button>
+                <div style={{ marginTop:18, display:"flex", flexWrap:"wrap", gap:6 }}>
+                  {CATEGORIES.map(c => (
+                    <span key={c.id} onClick={() => setForm({...form,category:c.id})} style={{
+                      padding:"5px 11px", borderRadius:20, fontSize:12, fontWeight:600, cursor:"pointer",
+                      background:form.category===c.id?c.color:"#f1f5f9",
+                      color:form.category===c.id?"#fff":"#475569",
+                      border:`1.5px solid ${form.category===c.id?c.color:"transparent"}`,
+                    }}>{c.emoji} {c.label}</span>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/\* LIST TAB \*/}
+          {tab === "list" && (
+            <div>
+              <div style={{ background:"#fff", borderRadius:16, padding:16, marginBottom:14, boxShadow:"0 2px 12px rgba(0,0,0,0.06)" }}>
+                <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr", gap:10 }}>
+                  <div>
+                    <label style={{ fontSize:10, fontWeight:700, color:"#64748b", display:"block", marginBottom:4 }}>MÊS</label>
+                    <input type="month" value={filterMonth} onChange={e => setFilterMonth(e.target.value)} style={{...iS,fontSize:13}} />
+                  </div>
+                  <div>
+                    <label style={{ fontSize:10, fontWeight:700, color:"#64748b", display:"block", marginBottom:4 }}>CATEGORIA</label>
+                    <select value={filterCat} onChange={e => setFilterCat(e.target.value)} style={{...iS,fontSize:13}}>
+                      <option value="all">Todas</option>
+                      {CATEGORIES.map(c => <option key={c.id} value={c.id}>{c.emoji} {c.label}</option>)}
+                    </select>
+                  </div>
+                </div>
+                <div style={{ marginTop:12, display:"flex", justifyContent:"space-between", alignItems:"center" }}>
+                  <span style={{ fontSize:13, color:"#64748b" }}>{listFiltered.length} transações</span>
+                  <span style={{ fontSize:18, fontWeight:800, color:"#1e293b" }}>{fmt(listTotal)}</span>
+                </div>
+              </div>
+              {listFiltered.length === 0
+                ? <div style={{ textAlign:"center", padding:"40px 20px", color:"#94a3b8" }}>
+                    <div style={{ fontSize:40, marginBottom:12 }}>🗂️</div>
+                    <div style={{ fontWeight:600 }}>Nenhuma despesa encontrada</div>
+                    <div style={{ fontSize:13, marginTop:4 }}>Mude os filtros ou adicione despesas</div>
+                  </div>
+                : <div style={{ display:"flex", flexDirection:"column", gap:8 }}>
+                    {listFiltered.map(e => {
+                      const cat = getCat(e.category);
+                      return (
+                        <div key={e.id} style={{ background:"#fff", borderRadius:12, padding:"13px 16px", boxShadow:"0 1px 8px rgba(0,0,0,0.06)", borderLeft:`4px solid ${cat.color}` }}>
+                          <div style={{ display:"flex", alignItems:"center", gap:12 }}>
+                            <span style={{ fontSize:22 }}>{cat.emoji}</span>
+                            <div style={{ flex:1, minWidth:0 }}>
+                              <div style={{ fontWeight:700, fontSize:14, color:"#1e293b", overflow:"hidden", textOverflow:"ellipsis", whiteSpace:"nowrap" }}>{e.description}</div>
+                              <div style={{ fontSize:12, color:"#94a3b8", marginTop:2 }}>
+                                {cat.label} · {fmtDate(e.date)}
+                                {e.fromPhoto && <span style={{ marginLeft:6, background:"#ede9fe", color:"#7c3aed", borderRadius:4, padding:"1px 5px", fontSize:10, fontWeight:700 }}>📸 foto</span>}
+                              </div>
+                            </div>
+                            <div style={{ textAlign:"right" }}>
+                              <div style={{ fontWeight:800, color:"#1e293b", fontSize:15 }}>{fmt(e.amount)}</div>
+                              <button onClick={() => deleteExpense(e.id)} style={{ background:"none", border:"none", cursor:"pointer", color:"#ef4444", fontSize:12, padding:0, marginTop:2 }}>remover</button>
+                            </div>
+                          </div>
+                          {e.category === "abastecimento" && (
+                            <div style={{ display:"flex", gap:8, marginTop:10, flexWrap:"wrap" }}>
+                              {e.km       && <span style={{ background:"#f0fdf4", color:"#15803d", borderRadius:6, padding:"3px 8px", fontSize:12, fontWeight:600 }}>📍 {parseFloat(e.km).toLocaleString("pt-BR")} km</span>}
+                              {e.litros   && <span style={{ background:"#eff6ff", color:"#1d4ed8", borderRadius:6, padding:"3px 8px", fontSize:12, fontWeight:600 }}>🪣 {e.litros}L</span>}
+                              {e.precoPorL && <span style={{ background:"#fefce8", color:"#92400e", borderRadius:6, padding:"3px 8px", fontSize:12, fontWeight:600 }}>R$ {parseFloat(e.precoPorL).toFixed(2)}/L</span>}
+                              {e.consumo  && <span style={{ background:"#fdf4ff", color:"#7e22ce", borderRadius:6, padding:"3px 8px", fontSize:12, fontWeight:700 }}>⚡ {e.consumo} km/L</span>}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+              }
+            </div>
+          )}
+
+          {/\* REPORT TAB \*/}
+          {tab === "report" && (
+            <div>
+              <div style={{ background:"#fff", borderRadius:16, padding:24, boxShadow:"0 2px 16px rgba(0,0,0,0.07)", marginBottom:16 }}>
+                <div style={{ fontSize:16, fontWeight:800, color:"#1e293b", marginBottom:4 }}>Gerar Relatório PDF</div>
+                <div style={{ fontSize:13, color:"#94a3b8", marginBottom:20 }}>Relatório gerado por IA, aberto para impressão</div>
+                <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr", gap:12, marginBottom:16 }}>
+                  <div>
+                    <label style={{ fontSize:11, fontWeight:700, color:"#64748b", display:"block", marginBottom:5 }}>DATA INICIAL</label>
+                    <input type="date" value={repFrom} onChange={e => setRepFrom(e.target.value)} style={iS} />
+                  </div>
+                  <div>
+                    <label style={{ fontSize:11, fontWeight:700, color:"#64748b", display:"block", marginBottom:5 }}>DATA FINAL</label>
+                    <input type="date" value={repTo} onChange={e => setRepTo(e.target.value)} style={iS} />
+                  </div>
+                </div>
+                {(() => {
+                  const cnt = expenses.filter(e => e.date>=repFrom && e.date<=repTo).length;
+                  const tot = expenses.filter(e => e.date>=repFrom && e.date<=repTo).reduce((s,e)=>s+e.amount,0);
+                  return cnt > 0
+                    ? <div style={{ background:"#f0fdf4", borderRadius:10, padding:"12px 16px", marginBottom:16, border:"1px solid #bbf7d0" }}>
+                        <div style={{ fontWeight:700, color:"#15803d", fontSize:14 }}>{cnt} despesas no período</div>
+                        <div style={{ color:"#16a34a", fontSize:13 }}>Total: {fmt(tot)}</div>
+                      </div>
+                    : <div style={{ background:"#fef9c3", borderRadius:10, padding:"12px 16px", marginBottom:16, border:"1px solid #fde68a" }}>
+                        <div style={{ fontWeight:700, color:"#92400e", fontSize:14 }}>⚠️ Nenhuma despesa no período</div>
+                      </div>;
+                })()}
+                <button style={{ ...btnPrimary, background:generating?"#64748b":"#6366f1", marginTop:0 }} onClick={handleReport} disabled={generating}>
+                  {generating ? "⏳ Gerando..." : "📄 Gerar Relatório PDF"}
+                </button>
+              </div>
+              {(() => {
+                const filtered = expenses.filter(e => e.date>=repFrom && e.date<=repTo);
+                const total = filtered.reduce((s,e)=>s+e.amount,0);
+                if (!filtered.length) return null;
+                const byCat = CATEGORIES.map(c => ({...c, total:filtered.filter(e=>e.category===c.id).reduce((s,e)=>s+e.amount,0)})).filter(c=>c.total>0).sort((a,b)=>b.total-a.total);
+                return (
+                  <div style={{ background:"#fff", borderRadius:16, padding:20, boxShadow:"0 2px 12px rgba(0,0,0,0.06)" }}>
+                    <div style={{ fontSize:14, fontWeight:700, color:"#1e293b", marginBottom:14 }}>Prévia por Categoria</div>
+                    {byCat.map(c => (
+                      <div key={c.id} style={{ marginBottom:12 }}>
+                        <div style={{ display:"flex", justifyContent:"space-between", marginBottom:4, fontSize:13 }}>
+                          <span style={{ fontWeight:600 }}>{c.emoji} {c.label}</span>
+                          <span style={{ color:"#475569" }}>{fmt(c.total)} <span style={{ color:"#94a3b8" }}>({((c.total/total)*100).toFixed(0)}%)</span></span>
+                        </div>
+                        <div style={{ background:"#f1f5f9", borderRadius:6, height:7, overflow:"hidden" }}>
+                          <div style={{ width:`${(c.total/total)*100}%`, height:"100%", background:c.color, borderRadius:6, transition:"width 0.5s" }} />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                );
+              })()}
+            </div>
+          )}
+        </div>
+
+        {showPhoto    && <PhotoModal    onClose={()=>setShowPhoto(false)}    onExtracted={handlePhotoExtracted} apiKey={apiKey} />}
+        {showSettings && <SettingsModal onClose={()=>setShowSettings(false)} apiKey={apiKey} onSaveKey={setApiKey} />}
+        {toast && <Toast msg={toast} onClose={()=>setToast(null)} />}
+      </div>
+    );
+  }
+
+  ReactDOM.createRoot(document.getElementById("root")).render(<ExpenseTracker />);
+</script>
+
+<script>
+  // ─── PWA Setup ───────────────────────────────────────────────────────────────
+  // Generate app icon via canvas
+  window.addEventListener("load", () => {
+    try {
+      const canvas = document.createElement("canvas");
+      canvas.width = canvas.height = 180;
+      const ctx = canvas.getContext("2d");
+      // Rounded rect background
+      const r = 36;
+      ctx.fillStyle = "#1e293b";
+      ctx.beginPath();
+      ctx.moveTo(r,0); ctx.lineTo(180-r,0);
+      ctx.quadraticCurveTo(180,0,180,r);
+      ctx.lineTo(180,180-r); ctx.quadraticCurveTo(180,180,180-r,180);
+      ctx.lineTo(r,180); ctx.quadraticCurveTo(0,180,0,180-r);
+      ctx.lineTo(0,r); ctx.quadraticCurveTo(0,0,r,0);
+      ctx.closePath(); ctx.fill();
+      // Emoji
+      ctx.font = "100px serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText("💰", 90, 98);
+      const iconUrl = canvas.toDataURL("image/png");
+      // Apple touch icon
+      const link = document.createElement("link");
+      link.rel = "apple-touch-icon"; link.href = iconUrl;
+      document.head.appendChild(link);
+      // PWA Manifest
+      const manifest = {
+        name: "FinançasPRO",
+        short_name: "FinançasPRO",
+        description: "Controle de despesas pessoais com IA",
+        start_url: "./",
+        display: "standalone",
+        background_color: "#f1f5f9",
+        theme_color: "#1e293b",
+        orientation: "portrait-primary",
+        icons: [
+          { src: iconUrl, sizes: "180x180", type: "image/png" },
+        ],
+      };
+      const blob = new Blob([JSON.stringify(manifest)], { type:"application/json" });
+      document.getElementById("pwa-manifest").href = URL.createObjectURL(blob);
+    } catch(e) {}
+  });
+</script>
+</body>
+</html>
