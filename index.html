@@ -53,11 +53,11 @@
   const today   = ()  => new Date().toISOString().slice(0,10);
   const getCat  = id  => CATEGORIES.find(c => c.id === id) || CATEGORIES[7];
 
-  // ─── localStorage helpers ───────────────────────────────────────────────────
+  // ─── localStorage helpers ─────────────────────────────────────────────────────
   const loadExpenses = () => { try { return JSON.parse(localStorage.getItem(STORAGE_KEY)||"[]"); } catch { return []; } };
   const saveExpenses = list => { try { localStorage.setItem(STORAGE_KEY, JSON.stringify(list)); } catch {} };
-  const loadApiKey   = ()   => localStorage.getItem(API_KEY_STORE) || "";
-  const saveApiKey   = key  => localStorage.setItem(API_KEY_STORE, key);
+  const loadApiKey   = ()   => { try { return localStorage.getItem(API_KEY_STORE) || ""; } catch { return ""; } };
+  const saveApiKey   = key  => { try { localStorage.setItem(API_KEY_STORE, key); } catch {} };
 
   // ─── Anthropic API call — extract from photo ─────────────────────────────────
   async function extractFromImage(base64, mediaType, apiKey) {
@@ -93,7 +93,7 @@ Respond ONLY with valid JSON array, no markdown.`;
     return JSON.parse(clean);
   }
 
-  // ─── Anthropic API call — generate PDF HTML ──────────────────────────────────
+  // ─── Anthropic API call — generate PDF HTML ───────────────────────────────────
   async function generatePDFReport(expenses, from, to, apiKey) {
     const filtered = expenses.filter(e => e.date >= from && e.date <= to);
     if (!filtered.length) return null;
@@ -132,7 +132,7 @@ Respond ONLY with complete HTML starting <!DOCTYPE html>`;
     const url  = URL.createObjectURL(blob);
     const win  = window.open(url, "_blank");
     if (win) win.onload = () => setTimeout(() => win.print(), 500);
-    else window.location.href = url;
+    else window.location.href = url; // iOS fallback
     return true;
   }
 
@@ -159,7 +159,7 @@ Respond ONLY with complete HTML starting <!DOCTYPE html>`;
     );
   }
 
-  // ─── API Key Setup Screen ──────────────────────────────────────────────────────────────────────────────────────────────
+  // ─── API Key Setup Screen ─────────────────────────────────────────────────────
   function ApiKeySetup({ onSave }) {
     const [key, setKey]         = useState("");
     const [showKey, setShowKey] = useState(false);
@@ -205,7 +205,7 @@ Respond ONLY with complete HTML starting <!DOCTYPE html>`;
     );
   }
 
-  // ─── Settings Modal ──────────────────────────────────────────────────────────
+  // ─── Settings Modal ───────────────────────────────────────────────────────────
   function SettingsModal({ onClose, apiKey, onSaveKey }) {
     const [key, setKey]         = useState(apiKey);
     const [showKey, setShowKey] = useState(false);
@@ -386,11 +386,11 @@ Respond ONLY with complete HTML starting <!DOCTYPE html>`;
     );
   }
 
-  // ─── Main App ────────────────────────────────────────────────────────────────
+  // ─── Main App ─────────────────────────────────────────────────────────────────
   function ExpenseTracker() {
     const [expenses, setExpenses]         = useState(() => loadExpenses());
     const [apiKey, setApiKey]             = useState(() => loadApiKey());
-    const [setupDone, setSetupDone]       = useState(() => localStorage.getItem(SETUP_DONE) === "1");
+    const [setupDone, setSetupDone]       = useState(() => { try { return localStorage.getItem(SETUP_DONE) === "1"; } catch { return false; } });
     const [tab, setTab]                   = useState("add");
     const [toast, setToast]               = useState(null);
     const [showPhoto, setShowPhoto]       = useState(false);
@@ -408,7 +408,7 @@ Respond ONLY with complete HTML starting <!DOCTYPE html>`;
     const notify = msg => setToast(msg);
 
     const handleSetupSave = key => {
-      setApiKey(key); localStorage.setItem(SETUP_DONE,"1"); setSetupDone(true);
+      setApiKey(key); try { localStorage.setItem(SETUP_DONE,"1"); } catch {} setSetupDone(true);
     };
 
     if (!setupDone) return <ApiKeySetup onSave={handleSetupSave} />;
@@ -474,8 +474,8 @@ Respond ONLY with complete HTML starting <!DOCTYPE html>`;
     const btnPrimary = { background:"#1e293b", color:"#fff", border:"none", borderRadius:10, padding:"12px 24px", fontSize:15, fontWeight:700, cursor:"pointer", width:"100%", marginTop:8 };
 
     return (
-      <div style={{ minHeight:"100vh", background:"#f1f5f9" }}>
-        {/\* Header \*/}
+      <div style={{ minHeight:"100vh", background:"#f1f5f9"}}>
+        {/* Header */}
         <div style={{ background:"#1e293b", paddingTop:"env(safe-area-inset-top)", color:"#fff" }}>
           <div style={{ maxWidth:540, margin:"0 auto", padding:"16px 16px 0" }}>
             <div style={{ display:"flex", alignItems:"center", justifyContent:"space-between", marginBottom:4 }}>
@@ -513,7 +513,7 @@ Respond ONLY with complete HTML starting <!DOCTYPE html>`;
 
         <div style={{ maxWidth:540, margin:"0 auto", padding:"20px 16px", paddingBottom:"calc(20px + env(safe-area-inset-bottom))" }}>
 
-          {/\* ADD TAB \*/}
+          {/* ADD TAB */}
           {tab === "add" && (
             <div>
               <div onClick={() => setShowPhoto(true)} style={{
@@ -617,7 +617,7 @@ Respond ONLY with complete HTML starting <!DOCTYPE html>`;
             </div>
           )}
 
-          {/\* LIST TAB \*/}
+          {/* LIST TAB */}
           {tab === "list" && (
             <div>
               <div style={{ background:"#fff", borderRadius:16, padding:16, marginBottom:14, boxShadow:"0 2px 12px rgba(0,0,0,0.06)" }}>
@@ -680,7 +680,7 @@ Respond ONLY with complete HTML starting <!DOCTYPE html>`;
             </div>
           )}
 
-          {/\* REPORT TAB \*/}
+          {/* REPORT TAB */}
           {tab === "report" && (
             <div>
               <div style={{ background:"#fff", borderRadius:16, padding:24, boxShadow:"0 2px 16px rgba(0,0,0,0.07)", marginBottom:16 }}>
@@ -781,7 +781,7 @@ Respond ONLY with complete HTML starting <!DOCTYPE html>`;
         name: "FinançasPRO",
         short_name: "FinançasPRO",
         description: "Controle de despesas pessoais com IA",
-        start_url: "./",
+        start_url: ".\/",
         display: "standalone",
         background_color: "#f1f5f9",
         theme_color: "#1e293b",
