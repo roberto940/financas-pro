@@ -47,34 +47,6 @@
   const API_KEY_STORE = "financaspro-apikey";
   const SETUP_DONE    = "financaspro-setup";
 
-  // ─── Helpers ───�,0.15); outline: none; }
-    button:active { opacity: 0.85; }
-    ::-webkit-scrollbar { width: 5px; }
-    ::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 3px; }
-  </style>
-</head>
-<body>
-<div id="root"></div>
-
-<script type="text/babel">
-  const { useState, useEffect, useRef } = React;
-
-  // ─── Constants ───────────────────────────────────────────────────────────────
-  const CATEGORIES = [
-    { id: "alimentacao",   label: "Alimentação",   color: "#f97316", emoji: "🍽️" },
-    { id: "transporte",    label: "Transporte",    color: "#3b82f6", emoji: "🚗" },
-    { id: "abastecimento", label: "Abastecimento", color: "#10b981", emoji: "⛽" },
-    { id: "saude",         label: "Saúde",         color: "#22c55e", emoji: "💊" },
-    { id: "lazer",         label: "Lazer",         color: "#a855f7", emoji: "🎉" },
-    { id: "moradia",       label: "Moradia",       color: "#ec4899", emoji: "🏠" },
-    { id: "educacao",      label: "Educação",      color: "#06b6d4", emoji: "📚" },
-    { id: "roupas",        label: "Roupas",        color: "#eab308", emoji: "👕" },
-    { id: "outros",        label: "Outros",        color: "#6b7280", emoji: "📦" },
-  ];
-  const STORAGE_KEY   = "financaspro-expenses";
-  const API_KEY_STORE = "financaspro-apikey";
-  const SETUP_DONE    = "financaspro-setup";
-
   // ─── Helpers ─────────────────────────────────────────────────────────────────
   const fmt     = v  => new Intl.NumberFormat("pt-BR", { style:"currency", currency:"BRL" }).format(v);
   const fmtDate = iso => { const [y,m,d] = iso.split("-"); return `${d}/${m}/${y}`; };
@@ -240,7 +212,21 @@ Respond ONLY with complete HTML starting <!DOCTYPE html>`;
     const iS = { width:"100%", padding:"11px 44px 11px 14px", borderRadius:10, border:"1.5px solid #e2e8f0", fontSize:14, background:"#f8fafc", outline:"none", boxSizing:"border-box" };
     return (
       <div style={{ position:"fixed", inset:0, zIndex:500, background:"rgba(15,23,42,0.72)", display:"flex", alignItems:"flex-end", justifyContent:"center" }}
-        onClick={e => e.target===e.currentTarget && onClter" }}>
+        onClick={e => e.target===e.currentTarget && onClose()}>
+        <div style={{ background:"#fff", borderRadius:"20px 20px 0 0", width:"100%", maxWidth:540, padding:24, boxSizing:"border-box", paddingBottom:"calc(24px + env(safe-area-inset-bottom))" }}>
+          <div style={{ display:"flex", justifyContent:"space-between", alignItems:"center", marginBottom:20 }}>
+            <div style={{ fontSize:17, fontWeight:800, color:"#1e293b" }}>⚙️ Configurações</div>
+            <button onClick={onClose} style={{ background:"#f1f5f9", border:"none", borderRadius:8, width:34, height:34, cursor:"pointer", fontSize:20, color:"#64748b" }}>×</button>
+          </div>
+          <label style={{ fontSize:11, fontWeight:700, color:"#64748b", display:"block", marginBottom:6 }}>CHAVE API ANTHROPIC</label>
+          <div style={{ position:"relative", marginBottom:16 }}>
+            <input type={showKey?"text":"password"} placeholder="sk-ant-..." value={key} onChange={e=>setKey(e.target.value)} style={iS} />
+            <button onClick={()=>setShowKey(!showKey)} style={{ position:"absolute", right:12, top:"50%", transform:"translateY(-50%)", background:"none", border:"none", cursor:"pointer", fontSize:18 }}>
+              {showKey?"🙈":"👁️"}
+            </button>
+          </div>
+          <button onClick={() => { saveApiKey(key.trim()); onSaveKey(key.trim()); onClose(); }}
+            style={{ width:"100%", padding:"13px", background:"#1e293b", color:"#fff", border:"none", borderRadius:10, fontWeight:700, fontSize:15, cursor:"pointer" }}>
             Salvar
           </button>
         </div>
