@@ -109,25 +109,34 @@ Respond ONLY with valid JSON array, no markdown.`;
     const catRows = byCat.sort((a,b)=>b.total-a.total).map(c =>
       `<tr><td>${c.emoji} ${c.label}</td><td style="text-align:right;font-weight:600;">${fmt(c.total)}</td><td style="text-align:right;color:#6b7280;">${((c.total/total)*100).toFixed(1)}%</td></tr>`
     ).join("");
-    const prompt = `Generate a complete self-contained HTML page: professional financial expense report in Brazilian Portuguese. ONLY inline styles. A4 layout, print-ready.
-Data: Período ${fmtDate(from)} a ${fmtDate(to)} · Total ${fmt(total)} · ${filtered.length} transações
-Category rows: ${catRows}
-Transaction rows: ${rows}
-Requirements: dark navy header #1e293b, white bg, system fonts, tables "Resumo por Categoria" and "Transações Detalhadas", prominent total, footer with date.
-Respond ONLY with complete HTML starting <!DOCTYPE html>`;
-    const res = await fetch("https://api.anthropic.com/v1/messages", {
-      method:"POST",
-      headers:{
-        "Content-Type":"application/json",
-        "x-api-key": apiKey,
-        "anthropic-version":"2023-06-01",
-        "anthropic-dangerous-direct-browser-access":"true",
-      },
-      body: JSON.stringify({ model:"claude-sonnet-4-20250514", max_tokens:4000, messages:[{role:"user",content:prompt}] }),
-    });
-    const data = await res.json();
-    if (data.error) throw new Error(data.error.message || "Erro na API");
-    const html = data.content?.find(b => b.type==="text")?.text || "";
+    const now = new Date();
+    const dateStr = now.toLocaleDateString("pt-BR");
+    const timeStr = now.toLocaleTimeString("pt-BR",{hour:"2-digit",minute:"2-digit"});
+    const html = `<!DOCTYPE html><html lang="pt-BR"><head><meta charset="UTF-8"><title>Relatório de Despesas</title><style>
+*{box-sizing:border-box;margin:0;padding:0;}
+body{font-family:system-ui,-apple-system,sans-serif;background:#fff;color:#1e293b;padding:32px;}
+.header{background:#1e293b;color:#fff;padding:28px 32px;border-radius:12px;margin-bottom:24px;}
+.header h1{font-size:22px;margin-bottom:4px;}
+.header p{font-size:13px;opacity:0.7;}
+.total-box{background:#f8fafc;border:2px solid #e2e8f0;border-radius:10px;padding:18px 24px;margin-bottom:28px;display:flex;justify-content:space-between;align-items:center;}
+.total-label{font-size:13px;color:#64748b;font-weight:600;}
+.total-amount{font-size:26px;font-weight:800;color:#6366f1;}
+h2{font-size:15px;font-weight:700;color:#1e293b;margin-bottom:10px;padding-bottom:7px;border-bottom:2px solid #e2e8f0;}
+table{width:100%;border-collapse:collapse;margin-bottom:28px;font-size:13px;}
+th{background:#f1f5f9;text-align:left;padding:9px 12px;font-weight:600;color:#475569;font-size:12px;}
+td{padding:8px 12px;border-bottom:1px solid #f1f5f9;vertical-align:middle;}
+tr:last-child td{border-bottom:none;}
+.footer{text-align:center;font-size:11px;color:#94a3b8;margin-top:16px;padding-top:14px;border-top:1px solid #e2e8f0;}
+@media print{body{padding:16px;}.header{border-radius:6px;}}
+</style></head><body>
+<div class="header"><h1>📊 Relatório de Despesas</h1><p>Período: ${fmtDate(from)} a ${fmtDate(to)} &nbsp;·&nbsp; ${filtered.length} transação(ões)</p></div>
+<div class="total-box"><span class="total-label">Total do Período</span><span class="total-amount">${fmt(total)}</span></div>
+<h2>Resumo por Categoria</h2>
+<table><thead><tr><th>Categoria</th><th style="text-align:right">Total</th><th style="text-align:right">%</th></tr></thead><tbody>${catRows}</tbody></table>
+<h2>Transações Detalhadas</h2>
+<table><thead><tr><th>Data</th><th>Categoria</th><th>Descrição</th><th style="text-align:right">Valor</th></tr></thead><tbody>${rows}</tbody></table>
+<div class="footer">FinançasPRO &nbsp;·&nbsp; Gerado em ${dateStr} às ${timeStr}</div>
+</body></html>`;
     const blob = new Blob([html], {type:"text/html"});
     const url  = URL.createObjectURL(blob);
     const win  = window.open(url, "_blank");
@@ -460,7 +469,6 @@ Respond ONLY with complete HTML starting <!DOCTYPE html>`;
     const topCat       = CATEGORIES.map(c => ({...c, total:monthExp.filter(e=>e.category===c.id).reduce((s,e)=>s+e.amount,0)})).sort((a,b)=>b.total-a.total)[0];
 
     const handleReport = async () => {
-      if (!apiKey) { notify("⚠️ Configure sua chave API em ⚙️."); return; }
       if (repFrom > repTo) { notify("⚠️ Data inicial maior que final."); return; }
       if (!expenses.filter(e => e.date>=repFrom && e.date<=repTo).length) { notify("⚠️ Nenhuma despesa no período."); return; }
       setGenerating(true); notify("⏳ Gerando relatório…");
@@ -685,7 +693,7 @@ Respond ONLY with complete HTML starting <!DOCTYPE html>`;
             <div>
               <div style={{ background:"#fff", borderRadius:16, padding:24, boxShadow:"0 2px 16px rgba(0,0,0,0.07)", marginBottom:16 }}>
                 <div style={{ fontSize:16, fontWeight:800, color:"#1e293b", marginBottom:4 }}>Gerar Relatório PDF</div>
-                <div style={{ fontSize:13, color:"#94a3b8", marginBottom:20 }}>Relatório gerado por IA, aberto para impressão</div>
+                <div style={{ fontSize:13, color:"#94a3b8", marginBottom:20 }}>Relatório aberto para impressão ou salvar como PDF</div>
                 <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr", gap:12, marginBottom:16 }}>
                   <div>
                     <label style={{ fontSize:11, fontWeight:700, color:"#64748b", display:"block", marginBottom:5 }}>DATA INICIAL</label>
@@ -765,35 +773,4 @@ Respond ONLY with complete HTML starting <!DOCTYPE html>`;
       ctx.lineTo(180,180-r); ctx.quadraticCurveTo(180,180,180-r,180);
       ctx.lineTo(r,180); ctx.quadraticCurveTo(0,180,0,180-r);
       ctx.lineTo(0,r); ctx.quadraticCurveTo(0,0,r,0);
-      ctx.closePath(); ctx.fill();
-      // Emoji
-      ctx.font = "100px serif";
-      ctx.textAlign = "center";
-      ctx.textBaseline = "middle";
-      ctx.fillText("💰", 90, 98);
-      const iconUrl = canvas.toDataURL("image/png");
-      // Apple touch icon
-      const link = document.createElement("link");
-      link.rel = "apple-touch-icon"; link.href = iconUrl;
-      document.head.appendChild(link);
-      // PWA Manifest
-      const manifest = {
-        name: "FinançasPRO",
-        short_name: "FinançasPRO",
-        description: "Controle de despesas pessoais com IA",
-        start_url: "./",
-        display: "standalone",
-        background_color: "#f1f5f9",
-        theme_color: "#1e293b",
-        orientation: "portrait-primary",
-        icons: [
-          { src: iconUrl, sizes: "180x180", type: "image/png" },
-        ],
-      };
-      const blob = new Blob([JSON.stringify(manifest)], { type:"application/json" });
-      document.getElementById("pwa-manifest").href = URL.createObjectURL(blob);
-    } catch(e) {}
-  });
-</script>
-</body>
-</html>
+     
